@@ -52,10 +52,15 @@ RUN groupadd --system --gid 10001 app \
     && useradd --system --uid 10001 --gid app \
        --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin app
 
+
 # Обновления безопасности Debian, вышедшие после сборки базового образа
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends --only-upgrade libssl3 openssl apt libapt-pkg6.0 \
+    && apt-get install -y --no-install-recommends --only-upgrade \
+       libssl3 openssl apt libapt-pkg6.0 \
+       libpam-modules libpam-modules-bin libpam-runtime libpam0g \
+       libzstd1 zlib1g \
     && rm -rf /var/lib/apt/lists/*
+
 
 WORKDIR /app
 COPY --from=builder /opt/venv /opt/venv
