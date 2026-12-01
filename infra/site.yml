@@ -11,3 +11,4 @@
     - ssh
     - docker
     - firewall
+    - app

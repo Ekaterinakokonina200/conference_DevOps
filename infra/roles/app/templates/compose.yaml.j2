@@ -1,0 +1,88 @@
+# {{ ansible_managed }}
+# Окружение {{ env_name }} Conference Management System (ЛР №7).
+# Запускается службой systemd conference-app; образ — только из registry.
+name: {{ compose_project }}
+
+x-app-environment: &app-environment
+  DATABASE_URL: postgresql://${POSTGRES_USER:?}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:?}
+  JWT_SECRET_KEY: ${JWT_SECRET_KEY:?}
+  JWT_ALGORITHM: HS256
+  ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:?}
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "{{ docker_log_max_size }}"
+    max-file: "{{ docker_log_max_file }}"
+
+services:
+  db:
+    image: {{ postgres_image }}
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?}
+      POSTGRES_USER: ${POSTGRES_USER:?}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    deploy:
+      resources:
+        limits: {pids: 200, cpus: "1.0", memory: 512M}
+    logging: *logging
+
+  migrate:
+    image: ${APP_IMAGE:?}:${APP_TAG:?}
+    profiles: ["migrate"]
+    command: ["alembic", "upgrade", "head"]
+    environment: *app-environment
+    depends_on:
+      db: {condition: service_healthy}
+    networks: [backend]
+    restart: "no"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging: *logging
+
+  app:
+    image: ${APP_IMAGE:?}:${APP_TAG:?}
+    environment: *app-environment
+    depends_on:
+      db: {condition: service_healthy}
+    networks: [backend, frontend]
+    # Порт только на host-only адресе узла
+    ports:
+      - "${APP_BIND:?}:${APP_PORT:?}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    deploy:
+      resources:
+        limits: {pids: 100, cpus: "1.0", memory: 384M}
+    logging: *logging
+
+networks:
+  backend:
+    internal: true
+  frontend: {}
+
+volumes:
+  pgdata:
+    name: {{ compose_project | replace('-', '_') }}_pgdata
