@@ -1,4 +1,5 @@
-# Настройки actionlint: метка self-hosted runner сервера staging (ЛР №6)
+# Настройки actionlint: метки self-hosted runner'ов (staging — ЛР №6, infra — ЛР №7)
 self-hosted-runner:
   labels:
     - staging
+    - infra

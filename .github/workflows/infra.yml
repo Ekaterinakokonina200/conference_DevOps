@@ -1,0 +1,110 @@
+# Инфраструктура (ЛР №7): отдельный pipeline для кода Ansible.
+#
+#   infra-check ──► infra-staging ──► infra-production
+#   (GitHub)        (runner infra)     (runner infra, согласование)
+#
+# infra-check — на каждый Pull Request (обязательная проверка в защите main):
+#   make infra-check — yamllint, ansible-lint, синтаксис, требования к коду.
+# После слияния изменений инфраструктуры в main код применяется к staging,
+# затем — после согласования в окружении GitHub infra-production — к
+# production. Применение = site.yml, повторный запуск (должен быть changed=0)
+# и verify.yml (infra/run.sh apply). Вручную: Run workflow — окружение и
+# режим apply / check / verify.
+#
+# Ansible работает на управляющем узле conference-app (self-hosted runner с
+# меткой infra от пользователя infra, ключ SSH учётной записи ansible).
+# Пароль vault — секрет окружения GitHub (ANSIBLE_VAULT_PASSWORD).
+
+name: Infrastructure
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    paths:
+      - "infra/**"
+      - "requirements-infra.txt"
+      - "docker/ansible/**"
+      - "tools/infra_check.py"
+      - "tools/infra_policy.py"
+      - "tools/release_check.py"
+      - ".github/workflows/infra.yml"
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Окружение"
+        type: choice
+        options: [staging, production]
+        default: staging
+      mode:
+        description: "apply — применить и проверить; check — что изменится; verify — только проверка"
+        type: choice
+        options: [apply, check, verify]
+        default: apply
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_BOOT: python
+  PYTHONUTF8: "1"
+
+jobs:
+  infra-check:
+    name: infra-check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: make install
+        run: make install
+      - name: make infra-check
+        run: make infra-check
+
+  staging:
+    name: infra-staging
+    needs: infra-check
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'staging')
+    runs-on: [self-hosted, linux, infra]
+    environment:
+      name: infra-staging
+    # Общая очередь с развертыванием приложения в staging (ЛР №6)
+    concurrency:
+      group: deploy-staging
+      cancel-in-progress: false
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Ansible — staging
+        env:
+          MODE: ${{ inputs.mode || 'apply' }}
+          ANSIBLE_VAULT_PASSWORD: ${{ secrets.ANSIBLE_VAULT_PASSWORD }}
+        run: bash infra/run.sh "$MODE" staging
+
+  production:
+    name: infra-production
+    needs: [infra-check, staging]
+    if: >-
+      always() && needs.infra-check.result == 'success' &&
+      ((github.event_name == 'push' && needs.staging.result == 'success') ||
+       (github.event_name == 'workflow_dispatch' && inputs.environment == 'production'))
+    runs-on: [self-hosted, linux, infra]
+    environment:
+      name: infra-production
+    concurrency:
+      group: infra-production
+      cancel-in-progress: false
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Ansible — production
+        env:
+          MODE: ${{ inputs.mode || 'apply' }}
+          ANSIBLE_VAULT_PASSWORD: ${{ secrets.ANSIBLE_VAULT_PASSWORD }}
+        run: bash infra/run.sh "$MODE" production
