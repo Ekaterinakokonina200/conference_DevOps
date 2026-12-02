@@ -1,0 +1,120 @@
+---
+# Проверка после применения (ЛР №7): узел в требуемом состоянии и
+# приложение доступно. Ничего не меняет.
+#   bash infra/run.sh verify staging | production
+- name: Проверка узлов и приложения
+  hosts: conference
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Состояние служб
+      ansible.builtin.service_facts:
+
+    - name: Docker работает
+      ansible.builtin.assert:
+        that: ansible_facts.services['docker.service'].state == 'running'
+        fail_msg: Docker не запущен
+        quiet: true
+
+    - name: Состояние брандмауэра
+      # Обоснование: «ufw status» только читает состояние брандмауэра
+      ansible.builtin.command: ufw status
+      register: verify_ufw_status
+      changed_when: false
+
+    - name: Брандмауэр включён
+      ansible.builtin.assert:
+        that: "'Status: active' in verify_ufw_status.stdout"
+        fail_msg: Брандмауэр выключен
+        quiet: true
+
+    - name: Действующие настройки SSH
+      # Обоснование: «sshd -T» только читает итоговые настройки сервера SSH
+      ansible.builtin.command: sshd -T
+      register: verify_sshd
+      changed_when: false
+
+    - name: Вход root и вход по паролю запрещены
+      ansible.builtin.assert:
+        that:
+          - "'permitrootlogin no' in verify_sshd.stdout_lines"
+          - "'passwordauthentication no' in verify_sshd.stdout_lines"
+        fail_msg: SSH разрешает вход root или по паролю
+        quiet: true
+
+    - name: Открытые TCP-порты
+      # Обоснование: «ss» только читает список слушающих сокетов
+      ansible.builtin.command: ss -Hltn
+      register: verify_ports
+      changed_when: false
+
+    - name: Слушают только SSH и порт приложения (кроме локальных адресов)
+      ansible.builtin.assert:
+        that: verify_open | difference([ssh_port, app_port] | map('string')) | length == 0
+        fail_msg: "Лишние открытые порты: {{ verify_open | difference([ssh_port, app_port] | map('string')) }}"
+        success_msg: "Открыты только порты {{ verify_open | unique | sort | join(', ') }}"
+      vars:
+        verify_open: >-
+          {{ verify_ports.stdout_lines
+             | map('split') | map(attribute=3)
+             | reject('match', '^(127\.|\[::1\]|\[::ffff:127\.)')
+             | map('regex_replace', '^.*:', '')
+             | unique | list }}
+
+    - name: Правила брандмауэра
+      # Обоснование: «ufw show added» только читает правила
+      ansible.builtin.command: ufw show added
+      register: verify_ufw
+      changed_when: false
+
+    - name: Брандмауэр разрешает только SSH и приложение из host-only сети
+      ansible.builtin.assert:
+        that: verify_ufw_extra | length == 0
+        fail_msg: "Лишние правила: {{ verify_ufw_extra }}"
+        quiet: true
+      vars:
+        verify_ufw_allowed: "from {{ host_only_network }} to any port ({{ ssh_port }}|{{ app_port }}) proto tcp"
+        verify_ufw_extra: >-
+          {{ verify_ufw.stdout_lines | select('match', '^ufw ')
+             | reject('search', verify_ufw_allowed) | list }}
+
+    - name: Файл с секретами доступен только {{ deploy_user }}
+      ansible.builtin.stat:
+        path: "{{ app_dir }}/{{ app_env_file_name }}"
+      register: verify_env
+
+    - name: Права файла настроек 600, владелец {{ deploy_user }}
+      ansible.builtin.assert:
+        that:
+          - verify_env.stat.exists
+          - verify_env.stat.mode == '0600'
+          - verify_env.stat.pw_name == deploy_user
+        fail_msg: "{{ app_dir }}/{{ app_env_file_name }}: права или владелец не те"
+        quiet: true
+
+    - name: Приложение доступно с управляющего узла (/health)
+      ansible.builtin.uri:
+        url: "http://{{ app_bind }}:{{ app_port }}/health"
+        return_content: true
+      delegate_to: localhost
+      become: false
+      register: verify_health
+      failed_when: verify_health.status != 200 or verify_health.json.status != 'ok'
+
+    - name: Проверка работающего релиза на узле (tools/release_check.py, ЛР №6)
+      # Обоснование: та же проверка релиза, что после развертывания в ЛР №6
+      # (контейнеры, /health, /version, веб-интерфейс, основной сценарий);
+      # скрипт только читает состояние и удаляет созданные им данные.
+      ansible.builtin.script:
+        cmd: >-
+          {{ playbook_dir }}/../tools/release_check.py
+          --url http://{{ app_bind }}:{{ app_port }}
+          --project {{ compose_project }}
+          {{ ('--expect-version ' ~ app_image_tag) if app_image_tag is match('^[0-9]+\.[0-9]+\.[0-9]+$') else '' }}
+        executable: python3
+      register: verify_release
+      changed_when: false
+
+    - name: Итог проверки релиза
+      ansible.builtin.debug:
+        msg: "{{ verify_release.stdout_lines | select('search', 'release-check:|ОШИБКА') | list }}"
