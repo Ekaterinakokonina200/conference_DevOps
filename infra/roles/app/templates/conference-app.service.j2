@@ -1,0 +1,27 @@
+# {{ ansible_managed }}
+# Приложение окружения {{ env_name }}: Docker Compose под пользователем
+# {{ deploy_user }} (группа docker, без sudo). Сначала БД и миграции из образа,
+# затем приложение; запуск считается успешным, только когда app healthy.
+{% set compose = '/usr/bin/docker compose --env-file ' ~ app_dir ~ '/' ~ app_env_file_name ~ ' -f ' ~ app_dir ~ '/compose.yaml' %}
+[Unit]
+Description=Conference Management System ({{ env_name }})
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User={{ deploy_user }}
+Group={{ deploy_user }}
+SupplementaryGroups=docker
+WorkingDirectory={{ app_dir }}
+ExecStartPre={{ compose }} up -d --wait --wait-timeout 120 db
+ExecStartPre={{ compose }} --profile migrate run --rm migrate
+ExecStart={{ compose }} up -d --wait --wait-timeout 180 --remove-orphans app
+ExecStop={{ compose }} down
+TimeoutStartSec=900
+TimeoutStopSec=120
+
+[Install]
+WantedBy=multi-user.target

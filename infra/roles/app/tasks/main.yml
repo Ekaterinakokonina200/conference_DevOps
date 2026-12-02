@@ -1,0 +1,54 @@
+---
+# Каталог и настройки приложения: в обоих окружениях.
+# Запуск приложения: production — служба systemd (app_runtime: systemd),
+# staging — CD из ЛР №6 (app_runtime: cd), Ansible только готовит сервер.
+- name: Каталог приложения (только {{ deploy_user }})
+  ansible.builtin.file:
+    path: "{{ app_dir }}"
+    state: directory
+    owner: "{{ deploy_user }}"
+    group: "{{ deploy_user }}"
+    mode: "0750"
+
+- name: Настройки окружения с секретами (шаблон, права 600)
+  ansible.builtin.template:
+    src: app.env.j2
+    dest: "{{ app_dir }}/{{ app_env_file_name }}"
+    owner: "{{ deploy_user }}"
+    group: "{{ deploy_user }}"
+    mode: "0600"
+  no_log: true
+  notify: Перезапустить приложение
+
+- name: Запуск приложения службой systemd (production)
+  when: app_runtime == 'systemd'
+  block:
+    - name: Описание Docker Compose (шаблон)
+      ansible.builtin.template:
+        src: compose.yaml.j2
+        dest: "{{ app_dir }}/compose.yaml"
+        owner: "{{ deploy_user }}"
+        group: "{{ deploy_user }}"
+        mode: "0640"
+      notify: Перезапустить приложение
+
+    - name: Служба conference-app (шаблон)
+      ansible.builtin.template:
+        src: conference-app.service.j2
+        dest: /etc/systemd/system/conference-app.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Перезапустить приложение
+
+    # Сначала применить изменения (перезапуск по уведомлению), затем убедиться,
+    # что служба включена и работает — без двойного перезапуска
+    - name: Применить изменения настроек приложения
+      ansible.builtin.meta: flush_handlers
+
+    - name: Служба conference-app включена и запущена
+      ansible.builtin.systemd_service:
+        name: conference-app
+        enabled: true
+        state: started
+        daemon_reload: true
