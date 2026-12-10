@@ -1,0 +1,171 @@
+---
+# Модульные тесты правил обнаружения (ЛР №8): promtool test rules.
+# Каждый тест — ряды метрик во времени и какие оповещения ожидаются.
+# На узел не копируется; запускается в make infra-check.
+rule_files:
+  - conference.rules.yml
+
+evaluation_interval: 15s
+
+tests:
+
+  - name: приложение не отвечает дольше минуты -> AppDown
+    interval: 15s
+    input_series:
+      - series: up{job="app",instance="192.168.56.11:8080"}
+        values: 1 1 0 0 0 0 0 0
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: AppDown
+        exp_alerts: []
+      - eval_time: 105s
+        alertname: AppDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: app
+              instance: 192.168.56.11:8080
+            exp_annotations:
+              summary: Приложение не отвечает
+              description: 'Prometheus больше минуты не может получить метрики приложения 192.168.56.11:8080:
+                контейнер app, служба conference-app, порт.'
+
+  - name: БД недоступна -> DatabaseDown
+    interval: 15s
+    input_series:
+      - series: app_database_up{job="app",instance="app"}
+        values: 1 0 0 0 0
+    alert_rule_test:
+      - eval_time: 60s
+        alertname: DatabaseDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: app
+              instance: app
+            exp_annotations:
+              summary: База данных недоступна приложению
+              description: 'Приложение работает, но не может выполнить запрос к БД: контейнер db, пароль
+                и адрес БД в настройках, место на диске.'
+
+  - name: 10% ответов 5xx -> HighErrorRate; служебные адреса не считаются
+    interval: 15s
+    input_series:
+      - series: http_requests_total{job="app",route="/participants/",status="200"}
+        values: 0+9x20
+      - series: http_requests_total{job="app",route="/participants/",status="500"}
+        values: 0+1x20
+      - series: http_requests_total{job="app",route="/metrics",status="200"}
+        values: 0+100x20
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: HighErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: Больше 5% запросов завершаются ошибкой сервера
+              description: 'Доля ответов 5xx за 5 минут больше 5%. Журнал приложения: события с "level":
+                "ERROR" и их request_id.'
+
+  - name: ошибок меньше 5% -> без оповещения
+    interval: 15s
+    input_series:
+      - series: http_requests_total{job="app",route="/participants/",status="200"}
+        values: 0+99x20
+      - series: http_requests_total{job="app",route="/participants/",status="500"}
+        values: 0+1x20
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: HighErrorRate
+        exp_alerts: []
+
+  - name: на диске 4% свободного места -> DiskSpaceLow
+    interval: 15s
+    input_series:
+      - series: node_filesystem_avail_bytes{mountpoint="/",fstype="ext4",device="/dev/sda2"}
+        values: 4x10
+      - series: node_filesystem_size_bytes{mountpoint="/",fstype="ext4",device="/dev/sda2"}
+        values: 100x10
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: DiskSpaceLow
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              mountpoint: /
+              fstype: ext4
+              device: /dev/sda2
+            exp_annotations:
+              summary: На диске меньше 10% свободного места
+              description: 'Что занимает место: sudo du -xh / --max-depth=2 | sort -h | tail.'
+
+  - name: процесс убит за превышение памяти -> ContainerOOMKilled
+    interval: 15s
+    input_series:
+      - series: conference_container_oom_kills_total{container="conference-production-app-1"}
+        values: 0 0 1 1 1
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: ContainerOOMKilled
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              container: conference-production-app-1
+            exp_annotations:
+              summary: В conference-production-app-1 процесс убит за превышение памяти
+              description: 'Превышено ограничение памяти контейнера (memory в compose.yaml): sudo journalctl
+                -k | grep -i "out of memory".'
+
+  - name: служба упала -> ServiceFailed
+    interval: 15s
+    input_series:
+      - series: conference_service_active{unit="conference-app.service"}
+        values: 1 0 0 0 0
+    alert_rule_test:
+      - eval_time: 60s
+        alertname: ServiceFailed
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              unit: conference-app.service
+            exp_annotations:
+              summary: Служба conference-app.service не активна
+              description: 'Служба systemd остановлена или завершилась ошибкой: journalctl -u conference-app.service.'
+
+  - name: секрет в журнале -> SecretInLogs
+    interval: 15s
+    input_series:
+      - series: conference_log_secret_leaks{container="conference-production-app-1"}
+        values: 0 0 2 2
+    alert_rule_test:
+      - eval_time: 15s
+        alertname: SecretInLogs
+        exp_alerts: []
+      - eval_time: 30s
+        alertname: SecretInLogs
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              container: conference-production-app-1
+            exp_annotations:
+              summary: В журнале conference-production-app-1 найден секрет
+              description: Строки с паролем или ключом из настроек в журнале контейнера. Сменить секрет
+                и пересоздать контейнер (docs/runbook.md).
+
+  - name: контейнер перезапущен -> ContainerRestarted
+    interval: 15s
+    input_series:
+      - series: conference_container_started_at_seconds{container="conference-production-app-1"}
+        values: 1000 1000 1100 1100
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: ContainerRestarted
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              container: conference-production-app-1
+            exp_annotations:
+              summary: Контейнер conference-production-app-1 перезапускался за 10 минут
+              description: Ожидаемо после развертывания; без развертывания — смотреть журнал контейнера
+                до перезапуска и ContainerOOMKilled.

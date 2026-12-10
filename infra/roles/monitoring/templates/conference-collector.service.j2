@@ -1,0 +1,21 @@
+# {{ ansible_managed }}
+# Метрики контейнеров, служб и журналов для node-exporter (ЛР №8).
+# От root: читает состояние Docker, cgroup и журналы контейнеров; пишет
+# только в {{ textfile_dir }}.
+[Unit]
+Description=Conference metrics collector (containers, services, logs)
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/conference/conference_collector.py
+Environment=TEXTFILE_DIR={{ textfile_dir }}
+Environment=CONFERENCE_PROJECTS={{ compose_project }},monitoring
+Environment=CONFERENCE_UNITS=conference-app.service,conference-monitoring.service,docker.service
+Environment=CONFERENCE_SECRET_FILES={{ app_dir }}/{{ app_env_file_name }},{{ monitoring_dir }}/monitoring.env
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths={{ textfile_dir }}
+TimeoutStartSec=30

@@ -6,7 +6,7 @@
 
 Скрипт находит в Dockerfile, файлах Compose, docker/security-tools.yaml
 и .github/workflows/ci.yml ссылки на внешние образы
-(строки FROM ... и image: ...), скачивает каждый образ (docker pull),
+(строки FROM ..., image: ... и *_image: ...), скачивает каждый образ (docker pull),
 узнаёт его дайджест и записывает ссылку в виде name:tag@sha256:<дайджест>.
 Образы проекта (conference-app:${APP_VERSION}) не трогаются.
 
@@ -30,11 +30,12 @@ FILES = [
     "docker/security-tools.yaml",  # gitleaks, trivy (ЛР №5)
     ".github/workflows/ci.yml",  # тестовая БД в CI — тот же образ postgres
     "docker/ansible/Dockerfile",  # инструменты make infra-check (ЛР №7)
+    "infra/group_vars/all/common.yml",  # PostgreSQL и мониторинг на узлах (ЛР №7–8)
 ]
 
 # FROM name:tag[@sha256:...]  или  image: name:tag[@sha256:...]
 IMAGE_LINE = re.compile(
-    r"^(?P<prefix>\s*(?:FROM\s+|image:\s*))"
+    r"^(?P<prefix>\s*(?:FROM\s+|(?:[a-z_]+_)?image:\s*))"
     r"(?P<name>[a-z0-9][a-z0-9._/-]*):(?P<tag>[A-Za-z0-9._-]+)"
     r"(?:@(?P<digest>sha256:(?:[0-9a-f]{64}|PIN_ME)))?",
     re.MULTILINE,

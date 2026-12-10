@@ -14,6 +14,7 @@ base_packages:
   - ca-certificates
   - curl
   - git
+  - jq       # чтение журналов JSON на узле (ЛР №8, docs/runbook.md)
   - python3
   - ufw
   - unattended-upgrades
@@ -52,3 +53,21 @@ app_image_repo: ghcr.io/ekaterinakokonina200/conference-app
 postgres_image: postgres:17.5-bookworm@sha256:fbcea1bd13b6a882cd6caa6b58db3ae5c102efe50ec625b3e2a5cbc50db5bfe4
 postgres_db: conference
 postgres_user: conference
+
+# Наблюдаемость (ЛР №8): Prometheus, Grafana, node-exporter на узлах окружений
+# с monitoring_enabled. Образы закрепляются по дайджесту: make pin-images.
+prometheus_image: prom/prometheus:v3.15.1@sha256:fa3302279710be2f21a8301ec17a8b4f2301fd829bd113839b3b6b02b6f191a2
+grafana_image: grafana/grafana:13.3.1@sha256:0615ec4fbd4072004b7d86b46ded63013a74b7d6eb1119273dd89e8fa25c13cf
+node_exporter_image: prom/node-exporter:v1.12.1@sha256:1b4e4438faca4dd7e001dd445d161a4a2091b0fededa84093b3a8dfeae1f1be0
+monitoring_dir: /srv/monitoring
+prometheus_port: 9090
+grafana_port: 3000
+prometheus_retention_time: 15d
+prometheus_retention_size: 1GB
+# Метрики контейнеров, служб и журналов (сборщик conference-collector)
+textfile_dir: /var/lib/node_exporter/textfile
+
+# Порты, открытые снаружи (из host-only сети): брандмауэр и verify.yml
+allowed_tcp_ports: >-
+  {{ [ssh_port, app_port]
+     + ([grafana_port, prometheus_port] if monitoring_enabled | bool else []) }}

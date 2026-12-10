@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Conference metrics collector every 15 seconds
+
+[Timer]
+OnBootSec=20s
+OnUnitActiveSec=15s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,108 @@
+# {{ ansible_managed }}
+# Мониторинг окружения {{ env_name }} (ЛР №8). Запускается службой systemd
+# conference-monitoring. Сеть узла (network_mode: host): Prometheus опрашивает
+# приложение по тому же адресу, что пользователи; адреса прослушивания —
+# только host-only адрес узла ({{ app_bind }}) или 127.0.0.1.
+name: monitoring
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "{{ docker_log_max_size }}"
+    max-file: "{{ docker_log_max_file }}"
+
+services:
+  prometheus:
+    image: {{ prometheus_image }}
+    network_mode: host
+    user: "65534:65534"
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time={{ prometheus_retention_time }}
+      - --storage.tsdb.retention.size={{ prometheus_retention_size }}
+      - --web.listen-address={{ app_bind }}:{{ prometheus_port }}
+    volumes:
+      - ./prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    healthcheck:
+      test: ["CMD", "promtool", "check", "ready", "--url=http://{{ app_bind }}:{{ prometheus_port }}"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    deploy:
+      resources:
+        limits: {pids: 200, cpus: "1.0", memory: 512M}
+    logging: *logging
+
+  node-exporter:
+    image: {{ node_exporter_image }}
+    network_mode: host
+    user: "65534:65534"
+    command:
+      - --path.procfs=/host/proc
+      - --path.sysfs=/host/sys
+      - --path.rootfs=/host/root
+      - --web.listen-address=127.0.0.1:9100
+      - --collector.textfile.directory=/textfile
+      - --collector.filesystem.mount-points-exclude=^/(dev|proc|run|sys|var/lib/docker/.+|var/lib/containerd/.+)($$|/)
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/host/root:ro,rslave
+      - {{ textfile_dir }}:/textfile:ro
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    deploy:
+      resources:
+        limits: {pids: 50, cpus: "0.5", memory: 64M}
+    logging: *logging
+
+  grafana:
+    image: {{ grafana_image }}
+    network_mode: host
+    environment:
+      GF_SERVER_HTTP_ADDR: "{{ app_bind }}"
+      GF_SERVER_HTTP_PORT: "{{ grafana_port }}"
+      GF_SECURITY_ADMIN_USER: admin
+      # Применяется при первом запуске (дальше хранится в БД Grafana)
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/conference.json
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://{{ app_bind }}:{{ grafana_port }}/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 40s
+    depends_on:
+      prometheus: {condition: service_healthy}
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    deploy:
+      resources:
+        limits: {pids: 200, cpus: "1.0", memory: 384M}
+    logging: *logging
+
+volumes:
+  prometheus-data:
+    name: monitoring_prometheus_data
+  grafana-data:
+    name: monitoring_grafana_data
