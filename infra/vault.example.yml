@@ -13,3 +13,5 @@ vault_admin_password_hashes:
   katy: "$6$CHANGE_ME"
   mariya: "$6$CHANGE_ME"
   amylanga: "$6$CHANGE_ME"
+# Пароль администратора Grafana (ЛР №8, только production): openssl rand -base64 18
+vault_grafana_admin_password: CHANGE_ME

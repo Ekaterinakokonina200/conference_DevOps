@@ -7,19 +7,24 @@
    в открытом виде и нет закрытых SSH-ключей.
 2. Разделение параметров: имя параметра задаётся только на одном уровне —
    общем, окруженческом или узловом; у окружений одинаковый набор параметров.
-3. Лишние порты: снаружи доступны только SSH и порт приложения (22, 8080),
-   правила брандмауэра — только в роли firewall, порт приложения публикуется
-   только на host-only адресе узла, Docker не слушает сеть.
+3. Лишние порты: снаружи доступны только SSH, порт приложения и (ЛР №8)
+   Grafana и Prometheus (22, 8080, 3000, 9090); правила брандмауэра — только
+   в роли firewall, порт приложения и мониторинг слушают только host-only
+   адрес узла (или 127.0.0.1), Docker не слушает сеть.
 4. Минимальные права: нет режимов 777/666, файл с секретами — 600,
    sudo без пароля — только у учётной записи Ansible.
 5. Команды оболочки: у каждой задачи shell/command/raw/script есть
    комментарий «Обоснование: …» и changed_when (повторяемость результата).
 6. Повторяемость: нет state: latest, обновление списка пакетов — с
-   cache_valid_time, версии в requirements-infra.txt закреплены (==).
+   cache_valid_time, версии в requirements-infra.txt закреплены (==),
+   образы на узлах (*_image в common.yml) закреплены по дайджесту.
+7. Мониторинг (ЛР №8): панель Grafana — корректный JSON, все панели берут
+   данные из источника prometheus.
 
 Скрипт работает в контейнере make infra-check (нужен PyYAML).
 """
 
+import json
 import re
 import sys
 from pathlib import Path
@@ -29,7 +34,10 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 INFRA = ROOT / "infra"
 ENVIRONMENTS = ("staging", "production")
-ALLOWED_PORTS = {22, 8080}
+ALLOWED_PORTS = {22, 8080, 3000, 9090}
+PORT_KEYS = ("ssh_port", "app_port", "grafana_port", "prometheus_port")
+# адрес прослушивания мониторинга: --web.listen-address=… или GF_SERVER_HTTP_ADDR
+LISTEN = re.compile(r"(listen-address=|GF_SERVER_HTTP_ADDR:\s*)\"?(.+)")
 SECRET_KEY = re.compile(
     r"^(.*_)?(password|passwd|secret|secret_key|token|api_key|private_key)$", re.I
 )
@@ -111,7 +119,7 @@ def check_ports() -> None:
     for env in ENVIRONMENTS:
         env_file = INFRA / "inventories" / env / "group_vars" / "all" / "env.yml"
         env_values = {**values, **(load(env_file) if env_file.exists() else {})}
-        for key in ("ssh_port", "app_port"):
+        for key in PORT_KEYS:
             port = env_values.get(key)
             if port not in ALLOWED_PORTS:
                 errors.append(
@@ -131,6 +139,15 @@ def check_ports() -> None:
                 errors.append(f"{rel(path)}: порт приложения не на host-only адресе")
         if path.name == "daemon.json.j2" and '"hosts"' in text:
             errors.append(f"{rel(path)}: Docker не должен слушать сеть (hosts)")
+        for line in text.splitlines():
+            listen = LISTEN.search(line)
+            if listen and not listen.group(2).startswith(
+                ("{{ app_bind }}", "127.0.0.1")
+            ):
+                errors.append(
+                    f"{rel(path)}: {listen.group(2)} — слушать можно только "
+                    "host-only адрес узла ({{ app_bind }}) или 127.0.0.1"
+                )
 
 
 def check_permissions() -> None:
@@ -146,7 +163,8 @@ def check_permissions() -> None:
                     f"{rel(path)}:{number}: sudo без пароля вне учётной записи Ansible"
                 )
         for block in task_blocks(text):
-            if "app.env.j2" in block and not re.search(r"mode:\s*[\"']?0600", block):
+            secret_file = re.search(r"src:\s*\S*\.env\.j2", block)
+            if secret_file and not re.search(r"mode:\s*[\"']?0600", block):
                 errors.append(f"{rel(path)}: файл с секретами должен иметь права 600")
             if "deploy_user" in block and re.search(r"groups:.*sudo", block):
                 errors.append(f"{rel(path)}: deploy_user не должен быть в sudo")
@@ -197,12 +215,36 @@ def check_repeatability() -> None:
         for block in task_blocks(text):
             if "update_cache: true" in block and "cache_valid_time" not in block:
                 errors.append(f"{rel(path)}: update_cache без cache_valid_time")
+    common = INFRA / "group_vars" / "all" / "common.yml"
+    for key, value in load(common).items():
+        if key.endswith("_image") and not re.search(
+            r"@sha256:[0-9a-f]{64}$", str(value)
+        ):
+            errors.append(
+                f"{rel(common)}: {key} не закреплён по дайджесту (make pin-images)"
+            )
     requirements = ROOT / "requirements-infra.txt"
     lines = requirements.read_text(encoding="utf-8").splitlines()
     for number, raw in enumerate(lines, 1):
         line = raw.split("#")[0].strip()
         if line and "==" not in line:
             errors.append(f"requirements-infra.txt:{number}: версия не зафиксирована")
+
+
+def check_monitoring() -> None:
+    for path in sorted(INFRA.rglob("*.json")):
+        try:
+            dashboard = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as error:
+            errors.append(f"{rel(path)}: неверный JSON ({error})")
+            continue
+        panels = [p for p in dashboard.get("panels", []) if p.get("type") != "row"]
+        if not panels:
+            errors.append(f"{rel(path)}: на панели Grafana нет графиков")
+        for panel in panels:
+            if (panel.get("datasource") or {}).get("uid") != "prometheus":
+                title = panel.get("title")
+                errors.append(f"{rel(path)}: «{title}» — источник данных не prometheus")
 
 
 def main() -> None:
@@ -212,6 +254,7 @@ def main() -> None:
     check_permissions()
     check_shell_commands()
     check_repeatability()
+    check_monitoring()
     if errors:
         print("Нарушены требования к инфраструктурному коду (docs/infra.md):")
         for error in errors:

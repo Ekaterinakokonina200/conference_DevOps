@@ -1,0 +1,185 @@
+---
+# Правила обнаружения отказов (ЛР №8). Активные оповещения видны в Prometheus
+# (Alerts) и на панели Grafana «Conference — обзор». Что делать по каждому —
+# docs/runbook.md, раздел 3 (имя оповещения = имя подраздела).
+# Проверяются автоматически: make infra-check -> promtool check rules и
+# promtool test rules (conference.rules.test.yml).
+groups:
+  - name: conference-availability
+    rules:
+      - alert: AppDown
+        expr: up{job="app"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: Приложение не отвечает
+          description: >-
+            Prometheus больше минуты не может получить метрики приложения
+            {{ $labels.instance }}: контейнер app, служба conference-app, порт.
+
+      - alert: DatabaseDown
+        expr: app_database_up == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: База данных недоступна приложению
+          description: >-
+            Приложение работает, но не может выполнить запрос к БД: контейнер
+            db, пароль и адрес БД в настройках, место на диске.
+
+      - alert: ServiceFailed
+        expr: conference_service_active == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Служба {{ $labels.unit }} не активна"
+          description: >-
+            Служба systemd остановлена или завершилась ошибкой:
+            journalctl -u {{ $labels.unit }}.
+
+      - alert: ContainerDown
+        expr: conference_container_running == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Контейнер {{ $labels.container }} остановлен"
+          description: Контейнер существует, но не работает больше минуты.
+
+      - alert: ContainerUnhealthy
+        expr: conference_container_healthy == 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Служебная проверка {{ $labels.container }} не проходит"
+          description: >-
+            Healthcheck контейнера возвращает ошибку: раздел State.Health
+            в выводе sudo docker inspect {{ $labels.container }}.
+
+      - alert: ContainerRestarted
+        expr: >-
+          changes(conference_container_started_at_seconds[10m]) > 0
+          or increase(conference_container_restart_count[10m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Контейнер {{ $labels.container }} перезапускался за 10 минут"
+          description: >-
+            Ожидаемо после развертывания; без развертывания — смотреть журнал
+            контейнера до перезапуска и ContainerOOMKilled.
+
+  - name: conference-traffic
+    rules:
+      - alert: HighErrorRate
+        expr: >-
+          sum(rate(http_requests_total{job="app",status=~"5..",route!~"/metrics|/health"}[5m]))
+          / sum(rate(http_requests_total{job="app",route!~"/metrics|/health"}[5m]))
+          > 0.05
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: Больше 5% запросов завершаются ошибкой сервера
+          description: >-
+            Доля ответов 5xx за 5 минут больше 5%. Журнал приложения:
+            события с "level": "ERROR" и их request_id.
+
+      - alert: SlowResponses
+        expr: >-
+          histogram_quantile(0.95, sum by (le) (rate(
+          http_request_duration_seconds_bucket{job="app",route!~"/metrics|/health"}[5m])))
+          > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 95-й процентиль времени ответа больше 1 секунды
+          description: Время ответа p95 за 5 минут больше 1 секунды (без /metrics и /health).
+
+  - name: conference-resources
+    rules:
+      - alert: DiskSpaceLow
+        expr: >-
+          node_filesystem_avail_bytes{mountpoint="/",fstype!~"tmpfs|overlay"}
+          / node_filesystem_size_bytes{mountpoint="/",fstype!~"tmpfs|overlay"} < 0.10
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: На диске меньше 10% свободного места
+          description: >-
+            Что занимает место: sudo du -xh / --max-depth=2 | sort -h | tail.
+
+      - alert: HostMemoryLow
+        expr: node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: На узле меньше 10% свободной памяти
+          description: Что занимает память - панель «Память контейнеров».
+
+      - alert: HostCpuHigh
+        expr: 1 - avg(rate(node_cpu_seconds_total{mode="idle"}[5m])) > 0.90
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Процессор узла загружен больше чем на 90%
+          description: Какой контейнер - панель «Процессор контейнеров».
+
+      - alert: ContainerMemoryNearLimit
+        expr: >-
+          conference_container_memory_usage_bytes
+          / conference_container_memory_limit_bytes > 0.90
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.container }} использует больше 90% ограничения памяти"
+          description: Рост памяти перед ContainerOOMKilled.
+
+      - alert: ContainerOOMKilled
+        expr: increase(conference_container_oom_kills_total[10m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "В {{ $labels.container }} процесс убит за превышение памяти"
+          description: >-
+            Превышено ограничение памяти контейнера (memory в compose.yaml):
+            sudo journalctl -k | grep -i "out of memory".
+
+  - name: conference-security
+    rules:
+      - alert: SecretInLogs
+        expr: conference_log_secret_leaks > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "В журнале {{ $labels.container }} найден секрет"
+          description: >-
+            Строки с паролем или ключом из настроек в журнале контейнера.
+            Сменить секрет и пересоздать контейнер (docs/runbook.md).
+
+  - name: conference-monitoring
+    rules:
+      - alert: MonitoringTargetDown
+        expr: up{job!="app"} == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Источник метрик {{ $labels.job }} недоступен"
+          description: Prometheus не может опросить {{ $labels.instance }}.
+
+      - alert: CollectorStale
+        expr: time() - conference_collector_last_run_timestamp_seconds > 120
+        labels:
+          severity: warning
+        annotations:
+          summary: Сборщик метрик контейнеров не обновляет данные
+          description: systemctl status conference-collector.timer
