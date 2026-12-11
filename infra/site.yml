@@ -12,3 +12,4 @@
     - docker
     - firewall
     - app
+    - monitoring   # ЛР №8: только где monitoring_enabled

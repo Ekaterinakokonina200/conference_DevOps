@@ -8,6 +8,7 @@ from app.database import get_db
 from app.models.application import Application
 from app.models.participant import Participant
 from app.models.payment import Payment
+from app.observability import STATUS_CHANGES, log_event
 from app.schemas.application import (
     ApplicationCreate,
     ApplicationResponse,
@@ -50,6 +51,14 @@ def create_application(
     db.commit()
     db.refresh(application)
 
+    STATUS_CHANGES.labels(application.status).inc()
+    log_event(
+        "application_created",
+        message="Заявка подана",
+        application_id=application.id,
+        participant_id=application.participant_id,
+        new_status=application.status,
+    )
     return application
 
 
@@ -113,11 +122,23 @@ def update_application(
             detail=error.detail,
         ) from None
 
+    old_status = application.status
     application.status = application_data.status
     application.rejection_reason = application_data.rejection_reason
 
     db.commit()
     db.refresh(application)
+
+    if old_status != application.status:
+        STATUS_CHANGES.labels(application.status).inc()
+        log_event(
+            "application_status_changed",
+            message="Статус заявки изменён",
+            application_id=application.id,
+            participant_id=application.participant_id,
+            old_status=old_status,
+            new_status=application.status,
+        )
 
     return application
 

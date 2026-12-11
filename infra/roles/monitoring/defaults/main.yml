@@ -1,0 +1,5 @@
+---
+# Параметры роли monitoring (ЛР №8). Окружение включает мониторинг параметром
+# monitoring_enabled (env.yml); образы, порты, каталоги — common.yml.
+# Пароль администратора Grafana — секрет окружения (vault.yml).
+monitoring_grafana_admin_password: "{{ vault_grafana_admin_password }}"

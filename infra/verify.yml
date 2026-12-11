@@ -48,10 +48,10 @@
       register: verify_ports
       changed_when: false
 
-    - name: Слушают только SSH и порт приложения (кроме локальных адресов)
+    - name: Слушают только разрешённые порты (кроме локальных адресов)
       ansible.builtin.assert:
-        that: verify_open | difference([ssh_port, app_port] | map('string')) | length == 0
-        fail_msg: "Лишние открытые порты: {{ verify_open | difference([ssh_port, app_port] | map('string')) }}"
+        that: verify_open | difference(allowed_tcp_ports | map('string')) | length == 0
+        fail_msg: "Лишние открытые порты: {{ verify_open | difference(allowed_tcp_ports | map('string')) }}"
         success_msg: "Открыты только порты {{ verify_open | unique | sort | join(', ') }}"
       vars:
         verify_open: >-
@@ -67,13 +67,13 @@
       register: verify_ufw
       changed_when: false
 
-    - name: Брандмауэр разрешает только SSH и приложение из host-only сети
+    - name: Брандмауэр разрешает только разрешённые порты из host-only сети
       ansible.builtin.assert:
         that: verify_ufw_extra | length == 0
         fail_msg: "Лишние правила: {{ verify_ufw_extra }}"
         quiet: true
       vars:
-        verify_ufw_allowed: "from {{ host_only_network }} to any port ({{ ssh_port }}|{{ app_port }}) proto tcp"
+        verify_ufw_allowed: "from {{ host_only_network }} to any port ({{ allowed_tcp_ports | join('|') }}) proto tcp"
         verify_ufw_extra: >-
           {{ verify_ufw.stdout_lines | select('match', '^ufw ')
              | reject('search', verify_ufw_allowed) | list }}
