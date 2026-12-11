@@ -65,6 +65,7 @@
 # только с согласованием владельцев
 /infra/                        @Ekaterinakokonina200 @sugarkisss
 /infra/roles/                  @sugarkisss @Ekaterinakokonina200
+/infra/roles/monitoring/       @sugarkisss @Ekaterinakokonina200
 /infra/roles/app/              @Maryleksa @Ekaterinakokonina200
 /infra/verify.yml              @Maryleksa @Ekaterinakokonina200
 /infra/inventories/            @Ekaterinakokonina200 @Maryleksa

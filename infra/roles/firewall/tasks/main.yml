@@ -1,14 +1,14 @@
 ---
-# Брандмауэр: входящие запрещены, кроме SSH и порта приложения из host-only
-# сети. Правила, не описанные в коде, удаляются (ручное правило не переживёт
+# Брандмауэр: входящие запрещены, кроме портов allowed_tcp_ports (SSH,
+# приложение, в production — Grafana и Prometheus, ЛР №8) из host-only сети.
+# Правила, не описанные в коде, удаляются (ручное правило не переживёт
 # повторный запуск).
 - name: Разрешённые правила брандмауэра
   ansible.builtin.set_fact:
-    firewall_rules:
-      - port: "{{ ssh_port }}"
-        comment: SSH from host-only
-      - port: "{{ app_port }}"
-        comment: Conference {{ env_name }}
+    firewall_rules: "{{ allowed_tcp_ports | map('community.general.dict_kv', 'port') | list }}"
+    firewall_comments: >-
+      {{ {ssh_port: 'SSH from host-only', app_port: 'Conference ' ~ env_name,
+          grafana_port: 'Grafana', prometheus_port: 'Prometheus'} }}
 
 - name: Политика по умолчанию — входящие запрещены
   community.general.ufw:
@@ -20,13 +20,13 @@
     direction: outgoing
     default: allow
 
-- name: Разрешить SSH и приложение только из host-only сети
+- name: Разрешить нужные порты только из host-only сети
   community.general.ufw:
     rule: allow
     from_ip: "{{ host_only_network }}"
     to_port: "{{ item.port | string }}"
     proto: tcp
-    comment: "{{ item.comment }}"
+    comment: "{{ firewall_comments[item.port] }}"
   loop: "{{ firewall_rules }}"
   loop_control:
     label: "{{ item.port }}"

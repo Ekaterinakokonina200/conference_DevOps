@@ -1,0 +1,32 @@
+# {{ ansible_managed }}
+# Prometheus окружения {{ env_name }} (ЛР №8): что опрашивается и какие
+# правила обнаружения проверяются.
+global:
+  scrape_interval: 15s
+  scrape_timeout: 5s
+  evaluation_interval: 15s
+  external_labels:
+    environment: {{ env_name }}
+
+rule_files:
+  - /etc/prometheus/rules/conference.rules.yml
+
+scrape_configs:
+  # Приложение: GET /metrics через тот же адрес и порт, что у пользователей
+  - job_name: app
+    static_configs:
+      - targets: ["{{ app_bind }}:{{ app_port }}"]
+        labels:
+          service: conference-app
+
+  # Узел: процессор, память, диск, сеть + метрики контейнеров и служб
+  # (сборщик conference-collector -> textfile collector)
+  - job_name: node
+    static_configs:
+      - targets: ["127.0.0.1:9100"]
+        labels:
+          node: {{ inventory_hostname }}
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["{{ app_bind }}:{{ prometheus_port }}"]

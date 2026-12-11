@@ -1,0 +1,141 @@
+---
+# Мониторинг окружения (ЛР №8): сбор метрик, правила обнаружения, панель.
+# Только на узлах окружений с monitoring_enabled: true (production).
+- name: Мониторинг включён в окружении
+  when: monitoring_enabled | bool
+  block:
+    - name: Каталоги конфигурации мониторинга
+      ansible.builtin.file:
+        path: "{{ monitoring_dir }}/{{ item }}"
+        state: directory
+        owner: "{{ deploy_user }}"
+        group: "{{ deploy_user }}"
+        # 755: файлы читают контейнеры Prometheus (65534) и Grafana (472)
+        mode: "0755"
+      loop:
+        - ""
+        - prometheus
+        - prometheus/rules
+        - grafana
+        - grafana/provisioning
+        - grafana/provisioning/datasources
+        - grafana/provisioning/dashboards
+        - grafana/dashboards
+
+    - name: Конфигурация Prometheus (шаблон)
+      ansible.builtin.template:
+        src: prometheus.yml.j2
+        dest: "{{ monitoring_dir }}/prometheus/prometheus.yml"
+        owner: "{{ deploy_user }}"
+        group: "{{ deploy_user }}"
+        mode: "0644"
+      notify: Перезапустить мониторинг
+
+    - name: Правила обнаружения
+      ansible.builtin.copy:
+        src: rules/conference.rules.yml
+        dest: "{{ monitoring_dir }}/prometheus/rules/conference.rules.yml"
+        owner: "{{ deploy_user }}"
+        group: "{{ deploy_user }}"
+        mode: "0644"
+      notify: Перезапустить мониторинг
+
+    - name: Источник данных Grafana (шаблон)
+      ansible.builtin.template:
+        src: grafana-datasource.yml.j2
+        dest: "{{ monitoring_dir }}/grafana/provisioning/datasources/prometheus.yml"
+        owner: "{{ deploy_user }}"
+        group: "{{ deploy_user }}"
+        mode: "0644"
+      notify: Перезапустить мониторинг
+
+    - name: Панели Grafana из репозитория
+      ansible.builtin.copy:
+        src: "grafana/{{ item.src }}"
+        dest: "{{ monitoring_dir }}/grafana/{{ item.dest }}"
+        owner: "{{ deploy_user }}"
+        group: "{{ deploy_user }}"
+        mode: "0644"
+      loop:
+        - {src: dashboards.yml, dest: provisioning/dashboards/conference.yml}
+        - {src: conference.json, dest: dashboards/conference.json}
+      loop_control:
+        label: "{{ item.dest }}"
+      notify: Перезапустить мониторинг
+
+    - name: Настройки мониторинга с паролем Grafana (шаблон, права 600)
+      ansible.builtin.template:
+        src: monitoring.env.j2
+        dest: "{{ monitoring_dir }}/monitoring.env"
+        owner: "{{ deploy_user }}"
+        group: "{{ deploy_user }}"
+        mode: "0600"
+      no_log: true
+      notify: Перезапустить мониторинг
+
+    - name: Описание Docker Compose мониторинга (шаблон)
+      ansible.builtin.template:
+        src: compose.yaml.j2
+        dest: "{{ monitoring_dir }}/compose.yaml"
+        owner: "{{ deploy_user }}"
+        group: "{{ deploy_user }}"
+        mode: "0640"
+      notify: Перезапустить мониторинг
+
+    - name: Служба conference-monitoring (шаблон)
+      ansible.builtin.template:
+        src: conference-monitoring.service.j2
+        dest: /etc/systemd/system/conference-monitoring.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Перезапустить мониторинг
+
+    - name: Каталоги сборщика метрик контейнеров
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        - "{{ textfile_dir }}"
+        - /usr/local/lib/conference
+
+    - name: Сборщик метрик контейнеров, служб и журналов
+      ansible.builtin.copy:
+        src: conference_collector.py
+        dest: /usr/local/lib/conference/conference_collector.py
+        owner: root
+        group: root
+        mode: "0755"
+      notify: Перечитать таймер сборщика
+
+    - name: Служба и таймер сборщика (каждые 15 секунд)
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - conference-collector.service
+        - conference-collector.timer
+      notify: Перечитать таймер сборщика
+
+    - name: Применить изменения мониторинга
+      ansible.builtin.meta: flush_handlers
+
+    - name: Таймер сборщика включён
+      ansible.builtin.systemd_service:
+        name: conference-collector.timer
+        enabled: true
+        state: started
+        daemon_reload: true
+
+    - name: Служба conference-monitoring включена и запущена
+      ansible.builtin.systemd_service:
+        name: conference-monitoring
+        enabled: true
+        state: started
+        daemon_reload: true

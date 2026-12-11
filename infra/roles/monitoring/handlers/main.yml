@@ -1,0 +1,12 @@
+---
+- name: Перезапустить мониторинг
+  ansible.builtin.systemd_service:
+    name: conference-monitoring
+    state: restarted
+    daemon_reload: true
+
+- name: Перечитать таймер сборщика
+  ansible.builtin.systemd_service:
+    name: conference-collector.timer
+    state: restarted
+    daemon_reload: true

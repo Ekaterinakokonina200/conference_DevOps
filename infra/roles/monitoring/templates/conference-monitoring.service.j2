@@ -1,0 +1,25 @@
+# {{ ansible_managed }}
+# Мониторинг окружения {{ env_name }}: Prometheus, Grafana, node-exporter
+# (Docker Compose под пользователем {{ deploy_user }}). Успех — когда все
+# контейнеры работают и проходят служебные проверки.
+{% set compose = '/usr/bin/docker compose --env-file ' ~ monitoring_dir ~ '/monitoring.env -f ' ~ monitoring_dir ~ '/compose.yaml' %}
+[Unit]
+Description=Conference monitoring ({{ env_name }})
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User={{ deploy_user }}
+Group={{ deploy_user }}
+SupplementaryGroups=docker
+WorkingDirectory={{ monitoring_dir }}
+ExecStart={{ compose }} up -d --wait --wait-timeout 180 --remove-orphans
+ExecStop={{ compose }} down
+TimeoutStartSec=600
+TimeoutStopSec=120
+
+[Install]
+WantedBy=multi-user.target

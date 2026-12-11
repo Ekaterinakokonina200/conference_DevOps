@@ -1,0 +1,12 @@
+---
+# Панели Grafana из файлов (ЛР №8): изменяются только через репозиторий
+apiVersion: 1
+providers:
+  - name: conference
+    folder: Conference
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 60
+    options:
+      path: /etc/grafana/dashboards
