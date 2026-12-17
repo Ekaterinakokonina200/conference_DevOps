@@ -118,3 +118,94 @@
     - name: Итог проверки релиза
       ansible.builtin.debug:
         msg: "{{ verify_release.stdout_lines | select('search', 'release-check:|ОШИБКА') | list }}"
+
+    - name: Проверка мониторинга production
+      when: monitoring_enabled | default(false) | bool
+      block:
+        - name: Источники Prometheus доступны
+          ansible.builtin.uri:
+            url: "http://{{ app_bind }}:{{ prometheus_port }}/api/v1/targets?state=active"
+            return_content: true
+            status_code: 200
+          register: verify_prometheus_targets
+          retries: 20
+          delay: 3
+          until: >-
+            verify_prometheus_targets.status | default(0) == 200 and
+            (verify_prometheus_targets.json.data.activeTargets | default([]) |
+             selectattr('labels.job', 'equalto', 'app') |
+             selectattr('health', 'equalto', 'up') | list | length) >= 1 and
+            (verify_prometheus_targets.json.data.activeTargets | default([]) |
+             selectattr('labels.job', 'equalto', 'node') |
+             selectattr('health', 'equalto', 'up') | list | length) >= 1 and
+            (verify_prometheus_targets.json.data.activeTargets | default([]) |
+             selectattr('labels.job', 'equalto', 'prometheus') |
+             selectattr('health', 'equalto', 'up') | list | length) >= 1
+
+        - name: Правила Prometheus загружены
+          ansible.builtin.uri:
+            url: "http://{{ app_bind }}:{{ prometheus_port }}/api/v1/rules?type=alert"
+            return_content: true
+            status_code: 200
+          register: verify_prometheus_rules
+
+        - name: Правило AppDown присутствует
+          ansible.builtin.assert:
+            that:
+              - verify_prometheus_rules.json.status == 'success'
+              - >-
+                verify_prometheus_rules.json.data.groups | map(attribute='rules') |
+                flatten | selectattr('name', 'equalto', 'AppDown') | list | length > 0
+            fail_msg: Правила обнаружения не загружены в Prometheus
+            quiet: true
+
+        - name: Проверка метрик сборщика и журналов
+          ansible.builtin.uri:
+            url: >-
+              http://{{ app_bind }}:{{ prometheus_port }}/api/v1/query?query={{ item | urlencode }}
+            return_content: true
+            status_code: 200
+          loop:
+            - conference_collector_errors
+            - conference_log_secret_leaks
+          register: verify_collector_metrics
+
+        - name: Сборщик работает и секреты в проверенных журналах не найдены
+          ansible.builtin.assert:
+            that:
+              - item.json.status == 'success'
+              - item.json.data.result | length > 0
+              - item.json.data.result | map(attribute='value') | map('last') | map('float') | max == 0
+            fail_msg: "Метрика {{ item.item }} отсутствует или обнаружены ошибки"
+            quiet: true
+          loop: "{{ verify_collector_metrics.results }}"
+          loop_control:
+            label: "{{ item.item }}"
+
+        - name: Проверка работоспособности Grafana
+          ansible.builtin.uri:
+            url: "http://{{ app_bind }}:{{ grafana_port }}/api/health"
+            return_content: true
+            status_code: 200
+          register: verify_grafana_health
+          retries: 20
+          delay: 3
+          until: >-
+            verify_grafana_health.status | default(0) == 200 and
+            verify_grafana_health.json.database | default('') == 'ok'
+
+        - name: Панель Conference доступна в Grafana
+          ansible.builtin.uri:
+            url: "http://{{ app_bind }}:{{ grafana_port }}/api/dashboards/uid/conference-overview"
+            user: admin
+            password: "{{ vault_grafana_admin_password }}"
+            force_basic_auth: true
+            return_content: true
+            status_code: 200
+          register: verify_grafana_dashboard
+          no_log: true
+          retries: 20
+          delay: 3
+          until: >-
+            verify_grafana_dashboard.status | default(0) == 200 and
+            verify_grafana_dashboard.json.dashboard.uid | default('') == 'conference-overview'
