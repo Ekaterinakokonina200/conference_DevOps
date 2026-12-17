@@ -126,3 +126,26 @@ def test_delete_participant_with_related_records(client, participant):
     assert response.status_code == 204
     assert client.get("/applications/").json() == []
     assert client.get("/payments/").json() == []
+
+
+def test_filter_participants_by_organization(client, participant):
+    other = client.post(
+        "/participants/",
+        json={
+            "full_name": "Другой",
+            "email": "other@example.com",
+            "organization": "МГУ",
+        },
+    )
+    assert other.status_code == 201
+    response = client.get("/participants/", params={"organization": "МГУ"})
+    assert response.status_code == 200
+    assert [item["id"] for item in response.json()] == [other.json()["id"]]
+    assert participant["id"] not in [item["id"] for item in response.json()]
+
+
+def test_filter_missing_organization_returns_empty(client, participant):
+    response = client.get("/participants/", params={"organization": "Отсутствует"})
+    assert response.status_code == 200
+    assert response.json() == []
+    assert len(client.get("/participants/").json()) == 1
