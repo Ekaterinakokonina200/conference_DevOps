@@ -68,8 +68,12 @@ def create_participant(
 )
 def get_participants(
     db: DbSession,
+    organization: str | None = None,
 ):
-    return db.query(Participant).all()
+    query = db.query(Participant)
+    if organization is not None:
+        query = query.filter(Participant.organization == organization)
+    return query.all()
 
 
 @router.get(
