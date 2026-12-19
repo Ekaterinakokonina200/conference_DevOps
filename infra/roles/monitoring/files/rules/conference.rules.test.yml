@@ -47,7 +47,29 @@ tests:
               summary: База данных недоступна приложению
               description: 'Приложение работает, но не может выполнить запрос к БД: контейнер db, пароль
                 и адрес БД в настройках, место на диске.'
-
+  - name: DatabaseDown соблюдает задержку и снимается после восстановления БД
+    interval: 15s
+    input_series:
+      - series: app_database_up{job="app",instance="app"}
+        values: 1 0 0 0 1 1
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: DatabaseDown
+        exp_alerts: []
+      - eval_time: 45s
+        alertname: DatabaseDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: app
+              instance: app
+            exp_annotations:
+              summary: База данных недоступна приложению
+              description: 'Приложение работает, но не может выполнить запрос к БД: контейнер db, пароль
+                и адрес БД в настройках, место на диске.'
+      - eval_time: 60s
+        alertname: DatabaseDown
+        exp_alerts: []
   - name: 10% ответов 5xx -> HighErrorRate; служебные адреса не считаются
     interval: 15s
     input_series:
